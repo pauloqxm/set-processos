@@ -3,8 +3,8 @@ window.CONFIG = (function () {
   const CSV_URL =
     "https://docs.google.com/spreadsheets/d/e/2PACX-1vQGWY6b7L5fAJ6NXwuapNmwXASWzXcJIhLqB4O8I0buqUf7MyF9Hoyy-QTab0p4TBd5L0TaBPSWbJ9X/pub?gid=2040784170&single=true&output=csv";
 
-  /* Cole o CSV publicado da aba Esteira (gid numérico). Vazio = usa o arquivo local. */
-  const ESTEIRA_CSV_URL = "";
+  const ESTEIRA_CSV_URL =
+    "https://docs.google.com/spreadsheets/d/e/2PACX-1vRw2PCCs14ejUaxfsV7onYmTGgUdGlRQuwbCdtCMo3DfAA5VpYsrv04dpig1aDnz_Xq8vXzsRKqwi7Z/pub?gid=933222878&single=true&output=csv";
   const ESTEIRA_CSV_LOCAL = "data/esteira-credito.csv";
 
   const RISCOS_CSV_URL =
