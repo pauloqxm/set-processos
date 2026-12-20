@@ -162,12 +162,14 @@ window.DADOS = (function () {
   }
 
   function montarEsteira(linhas) {
+    const header = (linhas[0] || []).map((h) => semAcento(h));
+    const iProcesso = header.findIndex((h) => h === "id_processo" || h === "id processo");
     const fluxos = new Map();
     linhas.slice(1).forEach((l) => {
       const idFluxo = limpar(l[0]);
       if (!idFluxo) return;
       if (!fluxos.has(idFluxo)) {
-        fluxos.set(idFluxo, { id: idFluxo, nome: limpar(l[1]), nos: [], notas: [] });
+        fluxos.set(idFluxo, { id: idFluxo, nome: "", nomes: [], nos: [], notas: [], temColunaProcesso: iProcesso >= 0 });
       }
       const tipo = limpar(l[3]).toLowerCase();
       const no = {
@@ -185,7 +187,10 @@ window.DADOS = (function () {
         rotuloSim: limpar(l[13]) || "Sim",
         rotuloNao: limpar(l[14]) || "Não",
         observacoes: limpar(l[15]),
+        idProcesso: iProcesso >= 0 ? limpar(l[iProcesso]) : "",
+        nomeFluxo: limpar(l[1]),
       };
+      fluxos.get(idFluxo).nomes.push(no.nomeFluxo);
       const f = fluxos.get(idFluxo);
       if (tipo === "nota") f.notas.push(no);
       else f.nos.push(no);
@@ -216,6 +221,30 @@ window.DADOS = (function () {
         if (n.destinoSim) f.arestas.push({ de: n.id, para: n.destinoSim, rotulo: n.rotuloSim, tipo: "sim" });
         if (n.destinoNao) f.arestas.push({ de: n.id, para: n.destinoNao, rotulo: n.rotuloNao, tipo: "nao" });
       });
+      const contNome = new Map();
+      f.nomes.forEach((nome) => {
+        if (nome) contNome.set(nome, (contNome.get(nome) || 0) + 1);
+      });
+      const nomePred = [...contNome.entries()].sort((a, b) => b[1] - a[1])[0];
+      f.nome = nomePred ? nomePred[0] : f.id;
+      const todos = f.nos.concat(f.notas);
+      f.nomesDivergentes = todos
+        .filter((n) => n.nomeFluxo && n.nomeFluxo !== f.nome)
+        .map((n) => ({ rotulo: n.rotulo || n.id, nome: n.nomeFluxo }));
+      const contagem = new Map();
+      const originais = new Map();
+      todos.forEach((n) => {
+        const chave = n.idProcesso.toLowerCase();
+        if (!chave) return;
+        contagem.set(chave, (contagem.get(chave) || 0) + 1);
+        if (!originais.has(chave)) originais.set(chave, n.idProcesso);
+      });
+      const predominante = [...contagem.entries()].sort((a, b) => b[1] - a[1])[0];
+      f.idProcesso = predominante ? (originais.get(predominante[0]) || predominante[0]) : "";
+      const codigoPred = f.idProcesso.toLowerCase();
+      f.divergencias = todos
+        .filter((n) => n.idProcesso.toLowerCase() !== codigoPred)
+        .map((n) => ({ rotulo: n.rotulo || n.id, idProcesso: n.idProcesso }));
     });
     return lista;
   }

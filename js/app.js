@@ -522,17 +522,18 @@
         </div>` : ""}
       </section>
 
-      ${temPassos ? `<div class="barra-visoes">
+      <div class="barra-visoes">
         <div class="segmentado" role="tablist" aria-label="Modo de visualização">
           <button data-visao="trilha" role="tab">${icone("route")} Trilha lúdica</button>
           <button data-visao="raias" role="tab">${icone("rows")} Raias por setor</button>
           <button data-visao="lista" role="tab">${icone("list")} Lista</button>
+          <button data-visao="esteira" role="tab">${icone("route")} Esteira</button>
         </div>
-        <span class="apoio">${icone("check")} Clique em um cartão para ver os detalhes do passo.</span>
-      </div>` : ""}
+        <span class="apoio" id="visao-apoio">${icone("check")} Clique em um cartão para ver os detalhes do passo.</span>
+      </div>
 
       <section class="palco" id="palco">
-        <div class="palco-titulo"><strong>${esc(p.nomeOriginal)}</strong><span>Fluxo lúdico do processo</span></div>
+        <div class="palco-titulo"><strong>${esc(p.nomeOriginal)}</strong><span id="palco-modo">Fluxo lúdico do processo</span></div>
         <div id="visao">${temPassos ? "" : `<div class="vazio">${icone("route")}<p><strong>Processo em mapeamento.</strong><br/>Os passos ainda não foram cadastrados na planilha.</p></div>`}</div>
       </section>
 
@@ -560,21 +561,33 @@
       </section>`;
 
     montarTela("processo", html, p.nome);
-    if (!temPassos) return;
+    estado.esteiraEmbutida = false;
+    estado.fluxoProcesso = null;
+    estado.jogando = false;
 
     $$(".segmentado button").forEach((b) => b.addEventListener("click", () => trocarVisao(b.dataset.visao)));
-    $("#btn-jornada").addEventListener("click", () => {
+    const btnJornada = $("#btn-jornada");
+    if (btnJornada) btnJornada.addEventListener("click", () => {
       const feitos = concluidos(p.id);
       const proximo = p.passos.find((s) => !feitos.has(s.id)) || p.passos[0];
       abrirPasso(proximo.ordem);
     });
-    $("#btn-imprimir").addEventListener("click", () => window.print());
-    $("#btn-zerar").addEventListener("click", () => {
+    const btnImprimir = $("#btn-imprimir");
+    if (btnImprimir) btnImprimir.addEventListener("click", () => window.print());
+    const btnZerar = $("#btn-zerar");
+    if (btnZerar) btnZerar.addEventListener("click", () => {
       salvarConcluidos(p.id, new Set());
       atualizarProgresso();
       aviso(`${icone("reset")} Progresso reiniciado.`);
     });
     $("#visao").addEventListener("click", (ev) => {
+      if (estado.visao === "esteira") {
+        const ir = ev.target.closest("[data-ir]");
+        if (ir && ir.dataset.ir) { avancarEsteira(ir.dataset.ir); return; }
+        const no = ev.target.closest("[data-no]");
+        if (no) abrirNoEsteira(no.dataset.no);
+        return;
+      }
       const alvo = ev.target.closest("[data-ordem]");
       if (alvo && !ev.target.closest("a")) abrirPasso(Number(alvo.dataset.ordem));
     });
@@ -599,6 +612,26 @@
     });
     const alvo = $("#visao");
     const p = estado.proc;
+    const modo = $("#palco-modo");
+    const apoio = $("#visao-apoio");
+    estado.esteiraEmbutida = v === "esteira";
+    if (v === "esteira") {
+      if (modo) modo.textContent = "Esteira do processo";
+      if (apoio) apoio.innerHTML = `${icone("check")} Clique em um cartão para ver os detalhes do passo.`;
+      alvo.innerHTML = htmlEsteiraDoProcesso(p);
+      ligarEsteiraDoProcesso();
+      requestAnimationFrame(() => {
+        if (estado.fluxo && $("#esteira-liga")) desenharArestas(estado.fluxo, estado.jogo);
+      });
+      return;
+    }
+    estado.fluxo = null;
+    if (modo) modo.textContent = "Fluxo lúdico do processo";
+    if (apoio) apoio.innerHTML = `${icone("check")} Clique em um cartão para ver os detalhes do passo.`;
+    if (!p.passos.length) {
+      alvo.innerHTML = `<div class="vazio">${icone("route")}<p><strong>Processo em mapeamento.</strong><br/>Os passos ainda não foram cadastrados na planilha.</p></div>`;
+      return;
+    }
     if (v === "raias") alvo.innerHTML = htmlRaias(p);
     else if (v === "lista") alvo.innerHTML = htmlLista(p);
     else alvo.innerHTML = htmlTrilha(p);
@@ -1389,7 +1422,169 @@
     }).join("")}</div>`;
   }
 
+  function chaveProcesso(id) {
+    const t = String(id || "").trim().toLowerCase();
+    const m = t.match(/^mc_?0*(\d+)$/);
+    return m ? "mc_" + Number(m[1]) : t;
+  }
+
+  function tokensNome(txt) {
+    return String(txt || "").toLowerCase().normalize("NFD").replace(/\p{Diacritic}/gu, "")
+      .replace(/macrofluxo/g, " ")
+      .split(/[^a-z0-9]+/)
+      .filter((w) => w.length > 3);
+  }
+
+  function pontuarNome(a, b) {
+    const A = new Set(tokensNome(a));
+    const B = tokensNome(b);
+    if (!A.size || !B.length) return 0;
+    const iguais = B.filter((w) => A.has(w)).length;
+    return iguais / Math.max(A.size, B.length);
+  }
+
+  function fluxosDoProcesso(p) {
+    const chave = chaveProcesso(p.id);
+    const nome = p.nomeOriginal || p.nome;
+    return estado.fluxos
+      .filter((f) => f.idProcesso && chaveProcesso(f.idProcesso) === chave)
+      .sort((a, b) => pontuarNome(nome, b.nome) - pontuarNome(nome, a.nome));
+  }
+
+  function avisosEsteira(p, fluxos) {
+    const avisos = [];
+    const codigo = String(p.id || "").toUpperCase();
+    const nome = p.nomeOriginal || p.nome;
+    if (!estado.fluxos.length) {
+      avisos.push("A planilha de esteiras não foi carregada, então não dá para mostrar a esteira deste processo.");
+      return avisos;
+    }
+    if (estado.fluxos.every((f) => f.temColunaProcesso === false)) {
+      avisos.push("A planilha de esteiras não tem a coluna id_processo. Sem esse código não é possível ligar a esteira ao processo.");
+      return avisos;
+    }
+    if (!fluxos.length) {
+      avisos.push(`Não há esteira para o processo ${codigo}. Nenhuma esteira da planilha está marcada com este id_processo.`);
+      const parecida = estado.fluxos
+        .map((f) => ({ f, nota: pontuarNome(nome, f.nome) }))
+        .filter((x) => x.nota >= 0.9)
+        .sort((a, b) => b.nota - a.nota)[0];
+      if (parecida) {
+        avisos.push(`A esteira “${parecida.f.nome}” tem nome correspondente a este processo, mas está marcada como ${parecida.f.idProcesso || "sem código"}.`);
+      }
+      return avisos;
+    }
+    if (fluxos.length > 1) {
+      avisos.push(`O id_processo ${codigo} aparece em ${fluxos.length} esteiras: ${fluxos.map((f) => f.nome).join("; ")}.`);
+    }
+    fluxos.forEach((f) => {
+      if (f.nomesDivergentes && f.nomesDivergentes.length) {
+        const linhas = f.nomesDivergentes.map((d) => `${d.rotulo} está como “${d.nome}”`).join("; ");
+        avisos.push(`Na esteira “${f.nome}”, ${f.nomesDivergentes.length === 1 ? "1 linha usa" : f.nomesDivergentes.length + " linhas usam"} outro nome_fluxo: ${linhas}.`);
+      }
+      if (f.divergencias && f.divergencias.length) {
+        const linhas = f.divergencias.map((d) => `${d.rotulo} está como ${d.idProcesso || "sem código"}`).join("; ");
+        avisos.push(`Na esteira “${f.nome}”, ${f.divergencias.length === 1 ? "1 linha usa" : f.divergencias.length + " linhas usam"} outro id_processo: ${linhas}. O código predominante é ${f.idProcesso}.`);
+      }
+    });
+    return avisos;
+  }
+
+  function htmlEsteiraDoProcesso(p) {
+    const fluxos = fluxosDoProcesso(p);
+    const avisos = avisosEsteira(p, fluxos).map((t) => `<div class="aviso-esteira" role="status">${esc(t)}</div>`).join("");
+    if (!fluxos.length) {
+      estado.fluxo = null;
+      return avisos;
+    }
+    const fluxo = fluxos.find((f) => f.id === estado.fluxoProcesso) || fluxos[0];
+    estado.fluxo = fluxo;
+    estado.fluxoProcesso = fluxo.id;
+    estado.jogo = lerJogo(fluxo.id);
+    if (estado.jogando && !estado.jogo.length && fluxo.inicio) {
+      estado.jogo = [fluxo.inicio.id];
+      salvarJogo(fluxo.id, estado.jogo);
+    }
+    const atual = estado.jogando ? fluxo.porId.get(estado.jogo[estado.jogo.length - 1]) : null;
+    const feitos = new Set(estado.jogo);
+    const ehDecisao = atual && (atual.tipo === "decisao" || atual.tipo === "escolha");
+    const terminou = atual && atual.tipo === "fim";
+    const atores = fluxo.atores.length ? fluxo.atores : [{ id: "—", forte: "#7e7e7e", clara: "#ececec" }];
+    const atorPadrao = atores[0].id;
+    const celulas = [`<div class="esteira-fase"></div>`];
+    fluxo.fases.forEach((fase) => celulas.push(`<div class="esteira-fase">${esc(fase)}</div>`));
+    atores.forEach((ator) => {
+      celulas.push(`<div class="esteira-ator" style="background:${ator.forte}">${esc(ator.id)}</div>`);
+      fluxo.fases.forEach((fase) => {
+        const nos = fluxo.nos.filter((n) => (n.ator || atorPadrao) === ator.id && n.fase === fase);
+        celulas.push(`<div class="esteira-celula" style="--clara:${ator.clara}">${nos.map((n) => cartaoEsteira(n, {
+          atual: atual && atual.id === n.id,
+          feito: estado.jogando && feitos.has(n.id) && (!atual || atual.id !== n.id),
+          apagado: estado.jogando && atual && atual.id !== n.id && !feitos.has(n.id),
+        })).join("")}</div>`);
+      });
+    });
+    const controles = !estado.jogando
+      ? `<button class="btn btn-run" id="esteira-jogar">${icone("play")} Percorrer a esteira</button>`
+      : terminou
+        ? `<span class="chip chip-green">${icone("trophy")} Você chegou ao fim desta rota</span>
+           <button class="btn btn-ghost" id="esteira-voltar">${icone("left")} Voltar</button>`
+        : ehDecisao
+          ? `<button class="btn btn-ghost" id="esteira-voltar" ${estado.jogo.length <= 1 ? "disabled" : ""}>${icone("left")} Voltar</button>
+             <button class="btn btn-run" data-ir="${atual.destinoSim}">${esc(atual.rotuloSim)} ${icone("right")}</button>
+             <button class="btn btn-ghost" data-ir="${atual.destinoNao}">${esc(atual.rotuloNao)}</button>`
+          : `<button class="btn btn-ghost" id="esteira-voltar" ${estado.jogo.length <= 1 ? "disabled" : ""}>${icone("left")} Voltar</button>
+             <button class="btn btn-run" data-ir="${atual ? (proximoPadrao(atual) || "") : ""}">${icone("right")} Avançar etapa</button>`;
+    const escolha = fluxos.length > 1
+      ? `<label class="esteira-escolhe"><span>Esteira deste processo</span><select id="esteira-processo-sel">${fluxos.map((f) => `<option value="${esc(f.id)}" ${f.id === fluxo.id ? "selected" : ""}>${esc(f.nome)}</option>`).join("")}</select></label>`
+      : "";
+    return `${avisos}${escolha}
+      <div class="esteira-controle">${controles}
+        <button class="btn btn-ghost btn-sm" id="esteira-zerar">${icone("reset")} Reiniciar</button>
+      </div>
+      <section class="esteira-board" id="esteira-board" style="margin-top:16px">
+        <div class="esteira-wrap" id="esteira-wrap">
+          <svg class="esteira-liga" id="esteira-liga"></svg>
+          <div class="esteira-grade" id="esteira-grade" style="grid-template-columns:150px repeat(${fluxo.fases.length}, 188px)">${celulas.join("")}</div>
+        </div>
+      </section>
+      ${fluxo.notas.length ? `<section class="esteira-notas">${fluxo.notas.map((n) => `<div class="painel"><h2 class="painel-titulo">${esc(n.rotulo)}</h2><p class="apoio" style="font-size:.9rem;color:var(--ink)">${esc(n.descricao)}</p></div>`).join("")}</section>` : ""}`;
+  }
+
+  function ligarEsteiraDoProcesso() {
+    const fluxo = estado.fluxo;
+    const jogar = $("#esteira-jogar");
+    if (jogar && fluxo) jogar.addEventListener("click", () => {
+      estado.jogando = true;
+      estado.jogo = fluxo.inicio ? [fluxo.inicio.id] : [];
+      salvarJogo(fluxo.id, estado.jogo);
+      trocarVisao("esteira", true);
+    });
+    const voltar = $("#esteira-voltar");
+    if (voltar && fluxo) voltar.addEventListener("click", () => {
+      if (estado.jogo.length > 1) {
+        estado.jogo = estado.jogo.slice(0, -1);
+        salvarJogo(fluxo.id, estado.jogo);
+        trocarVisao("esteira", true);
+      }
+    });
+    const zerar = $("#esteira-zerar");
+    if (zerar && fluxo) zerar.addEventListener("click", () => {
+      estado.jogando = false;
+      estado.jogo = [];
+      salvarJogo(fluxo.id, []);
+      trocarVisao("esteira", true);
+    });
+    const sel = $("#esteira-processo-sel");
+    if (sel) sel.addEventListener("change", () => {
+      estado.fluxoProcesso = sel.value;
+      estado.jogando = false;
+      trocarVisao("esteira", true);
+    });
+  }
+
   function telaEsteira(idFluxo) {
+    estado.esteiraEmbutida = false;
     const fluxo = estado.fluxos.find((f) => f.id === idFluxo) || estado.fluxos[0];
     if (!fluxo) {
       montarTela("esteira", `<div class="painel vazio">${icone("route")}<p>A esteira ainda não foi carregada.</p></div>`, "Esteira");
@@ -1534,6 +1729,10 @@
     if (no.tipo === "fim") {
       aviso(`${icone("trophy")} ${esc(no.descricao || no.rotulo)}`);
       if (/conclu/i.test(no.descricao)) confete();
+    }
+    if (estado.esteiraEmbutida && estado.proc) {
+      trocarVisao("esteira", true);
+      return;
     }
     telaEsteira(fluxo.id);
   }
